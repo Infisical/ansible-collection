@@ -88,3 +88,10 @@ def test_run_module_default_is_off(monkeypatch, capsys):
     out = _run(monkeypatch, capsys, client)
     assert not out.get('failed')
     assert out['secrets']['token'] == REFERENCE
+
+
+def test_list_output_has_one_entry_per_key_and_the_direct_secret_wins():
+    client = _client([('token', 'real-value')], [('token', REFERENCE), ('other', 'x')])
+    out = module.get_all_secrets(client, 'project', 'prod', '/svc', include_imports=True)
+    assert sorted(item['key'] for item in out) == ['other', 'token']
+    assert {item['key']: item['value'] for item in out}['token'] == 'real-value'

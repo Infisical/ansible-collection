@@ -349,13 +349,20 @@ def get_all_secrets(client, project_id, environment, path, as_dict=False, raw=Fa
             if hasattr(imp, 'secrets') and imp.secrets:
                 imported.extend(imp.secrets)
 
-    all_secrets = imported + list(secrets.secrets)
+    # One entry per key, the direct secret winning over an imported one, so the
+    # list output and the dict output agree and a first-match lookup in a list
+    # never picks an overridden imported value.
+    winners = {}
+    for s in imported + list(secrets.secrets):
+        winners[_secret_key(s)] = s
+    all_secrets = list(winners.values())
 
     if fail_on_unexpanded_references:
-        # Check only the values that win: a direct secret overrides an imported
-        # one with the same key, so an overridden import must not fail the read.
-        effective = {_secret_key(s): _secret_value(s) for s in all_secrets}
-        unexpanded = find_unexpanded_references(effective.items())
+        # Only the values that are returned count: an overridden import must not
+        # fail the read.
+        unexpanded = find_unexpanded_references(
+            (_secret_key(s), _secret_value(s)) for s in all_secrets
+        )
         if unexpanded:
             raise ValueError(
                 "unexpanded secret references in: %s. The identity probably may not read "

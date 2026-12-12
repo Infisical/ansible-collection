@@ -59,6 +59,20 @@ options:
     type: bool
     default: false
     version_added: "1.2.2"
+  fail_on_unexpanded_references:
+    description: >
+      When True, the module fails if any returned secret value still contains an Infisical secret reference
+      such as C(${env.folder.KEY}).
+      The server expands references with the permissions of the authenticated identity. When that identity may not read
+      the referenced secret, a secret read through a secret import (see C(include_imports)) comes back with the literal
+      reference text instead of an error, which would otherwise end up unnoticed in a templated configuration.
+      Only the keys of the offending secrets are reported, never their values.
+      Leave it false if a secret legitimately contains text that looks like a reference.
+      This option has no effect when C(secret_name) is provided, because reading a single secret fails with an error
+      on a reference it cannot expand.
+    type: bool
+    default: false
+    version_added: "1.2.3"
 
 seealso:
   - module: infisical.vault.login
@@ -160,6 +174,18 @@ EXAMPLES = r"""
   register: all_secrets
   # Returns secrets from /my-service merged with any paths imported into it.
   # Secrets at /my-service take precedence over imported secrets on key conflicts.
+
+# Fail instead of silently returning a reference the identity could not expand
+- name: Read secrets and refuse unexpanded references
+  infisical.vault.read_secrets:
+    login_data: "{{ infisical_login.login_data }}"
+    project_id: "my-project-id"
+    env_slug: "prod"
+    path: "/my-service"
+    include_imports: true
+    fail_on_unexpanded_references: true
+    as_dict: true
+  register: all_secrets
 """
 
 RETURN = r"""
@@ -244,6 +270,7 @@ from ansible_collections.infisical.vault.plugins.module_utils._authenticator imp
 )
 from ansible_collections.infisical.vault.plugins.module_utils._secrets import (
     clean_secret_dict,
+    find_unexpanded_references,
 )
 
 
@@ -300,7 +327,7 @@ def _secret_to_dict(s):
 
 
 def get_all_secrets(client, project_id, environment, path, as_dict=False, raw=False,
-                    include_imports=False):
+                    include_imports=False, fail_on_unexpanded_references=False):
     """Fetch all secrets within the specified scope."""
     secrets = client.secrets.list_secrets(
         project_id=project_id,
@@ -322,6 +349,16 @@ def get_all_secrets(client, project_id, environment, path, as_dict=False, raw=Fa
                 imported.extend(imp.secrets)
 
     all_secrets = imported + list(secrets.secrets)
+
+    if fail_on_unexpanded_references:
+        unexpanded = find_unexpanded_references(
+            (_secret_key(s), _secret_value(s)) for s in all_secrets
+        )
+        if unexpanded:
+            raise ValueError(
+                "unexpanded secret references in: %s. The identity probably may not read "
+                "the referenced secret(s)." % ", ".join(unexpanded)
+            )
 
     if as_dict:
         if raw:
@@ -354,6 +391,7 @@ def run_module():
         as_dict=dict(type='bool', default=False),
         raw=dict(type='bool', default=False),
         include_imports=dict(type='bool', default=False),
+        fail_on_unexpanded_references=dict(type='bool', default=False),
     )
 
     module = AnsibleModule(
@@ -379,12 +417,13 @@ def run_module():
         as_dict = module.params['as_dict']
         raw = module.params['raw']
         include_imports = module.params['include_imports']
+        fail_on_unexpanded_references = module.params['fail_on_unexpanded_references']
 
         if secret_name:
             secrets = get_single_secret(client, project_id, secret_name, env_slug, path, raw)
         else:
             secrets = get_all_secrets(client, project_id, env_slug, path, as_dict, raw,
-                                      include_imports)
+                                      include_imports, fail_on_unexpanded_references)
 
         module.exit_json(
             changed=False,

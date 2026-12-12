@@ -66,6 +66,7 @@ options:
       The server expands references with the permissions of the authenticated identity. When that identity may not read
       the referenced secret, a secret read through a secret import (see C(include_imports)) comes back with the literal
       reference text instead of an error, which would otherwise end up unnoticed in a templated configuration.
+      Only the values that are actually returned count: an imported secret overridden by a direct secret with the same key is ignored.
       Only the keys of the offending secrets are reported, never their values.
       Leave it false if a secret legitimately contains text that looks like a reference.
       This option has no effect when C(secret_name) is provided, because reading a single secret fails with an error
@@ -351,9 +352,10 @@ def get_all_secrets(client, project_id, environment, path, as_dict=False, raw=Fa
     all_secrets = imported + list(secrets.secrets)
 
     if fail_on_unexpanded_references:
-        unexpanded = find_unexpanded_references(
-            (_secret_key(s), _secret_value(s)) for s in all_secrets
-        )
+        # Check only the values that win: a direct secret overrides an imported
+        # one with the same key, so an overridden import must not fail the read.
+        effective = {_secret_key(s): _secret_value(s) for s in all_secrets}
+        unexpanded = find_unexpanded_references(effective.items())
         if unexpanded:
             raise ValueError(
                 "unexpanded secret references in: %s. The identity probably may not read "
